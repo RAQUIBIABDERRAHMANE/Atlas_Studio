@@ -81,7 +81,6 @@ export interface PlatformConfig {
     httpApiKey: string;
     httpModel: string;
   };
-  mcpHttpToken: string;
 }
 
 export interface RequestContext {

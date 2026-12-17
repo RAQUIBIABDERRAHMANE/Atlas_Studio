@@ -107,7 +107,6 @@ export function loadConfig(overrides: Partial<PlatformConfig> = {}): PlatformCon
       httpApiKey: env('AI_HTTP_API_KEY', '')!,
       httpModel: env('AI_HTTP_MODEL', '')!,
     },
-    mcpHttpToken: env('MCP_HTTP_TOKEN', 'dev-mcp-token')!,
   };
   return { ...cfg, ...overrides };
 }
