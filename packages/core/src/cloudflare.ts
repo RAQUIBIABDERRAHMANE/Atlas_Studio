@@ -1,6 +1,6 @@
 import { AppError, newId, redactString } from '@webfactory/shared';
 import type { DbPool, PlatformConfig } from '@webfactory/db';
-import { routesRepo, type DomainRouteRecord } from '@webfactory/db';
+import { routesRepo, settingsRepo, type DomainRouteRecord } from '@webfactory/db';
 
 const CF_API = 'https://api.cloudflare.com/client/v4';
 
@@ -161,6 +161,33 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
   // Ingress target for a site port: localhost when the tunnel connector runs on the site host, or the site host's LAN IP.
   const serviceFor = (port: number) => `http://${config.publicServiceHost}:${port}`;
 
+  // ── Ingress snapshot guard ────────────────────────────────────────────────
+  // Cloudflare config reads can be briefly partial/empty right after a write. If we wrote an ingress
+  // built only from such a read, every other hostname in the tunnel would be dropped. We keep the last
+  // known hostname rules for this tunnel and union them back in before every write.
+  interface IngressSnapshot { tunnelId: string; ingress: CfIngressRule[] }
+  async function loadSnapshot(): Promise<IngressSnapshot | null> {
+    try { return await settingsRepo(pool).get<IngressSnapshot>('cf.ingress.snapshot'); } catch { return null; }
+  }
+  async function saveSnapshot(ingress: CfIngressRule[]): Promise<void> {
+    try { await settingsRepo(pool).set('cf.ingress.snapshot', { tunnelId: cf.tunnelId, ingress: ingress.filter((r) => r.hostname) } satisfies IngressSnapshot); } catch { /* non-fatal */ }
+  }
+  /** Current hostname rules (excluding `exclude`) plus any last-known rules for this tunnel that the read didn't return. */
+  async function preservedRules(cfg: TunnelConfiguration, exclude: Set<string>): Promise<CfIngressRule[]> {
+    const current = cfg.ingress.filter((r) => r.hostname && !exclude.has(r.hostname.toLowerCase()));
+    const seen = new Set(current.map((r) => r.hostname!.toLowerCase()));
+    const snap = await loadSnapshot();
+    const extra = snap && snap.tunnelId === cf.tunnelId
+      ? (snap.ingress ?? []).filter((r) => r.hostname && !seen.has(r.hostname.toLowerCase()) && !exclude.has(r.hostname.toLowerCase()))
+      : [];
+    return [...current, ...extra];
+  }
+  async function readConfig(): Promise<TunnelConfiguration> {
+    const cfg = await client.getTunnelConfig();
+    if (cfg.ingress.some((r) => r.hostname)) await saveSnapshot(cfg.ingress);
+    return cfg;
+  }
+
   function assertConfigured(): void {
     if (!cf.enabled) throw new AppError('CLOUDFLARE_ERROR', 'Cloudflare integration is disabled (set CLOUDFLARE_ENABLED=true and credentials)', 503);
     if (!cf.apiToken || !cf.accountId || !cf.tunnelId) throw new AppError('CLOUDFLARE_ERROR', 'Cloudflare credentials are incomplete (CF_API_TOKEN, CF_ACCOUNT_ID, CF_TUNNEL_ID)', 503);
@@ -196,8 +223,22 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
         const route = await repo.create({ id: newId('route'), websiteId: input.websiteId, deploymentId: input.deploymentId, hostname, port: input.port, state: 'pending_approval', approvalRequired: true });
         return { route, requiresApproval: true };
       }
-      const hostname = await validateHostname(input.hostname);
+      const hostname = normalizeHostname(input.hostname);
+      if (!hostnameUnderBaseDomains(hostname, cf.baseDomains)) {
+        throw new AppError('HOSTNAME_INVALID', `Hostname '${hostname}' is not under an allowed domain (${cf.baseDomains.join(', ')})`, 422);
+      }
+      const existing = await repo.findByHostname(hostname);
+      if (existing && existing.websiteId !== input.websiteId && existing.state !== 'inactive' && existing.state !== 'failed') {
+        throw new AppError('HOSTNAME_TAKEN', `Hostname '${hostname}' is already assigned to another website`, 409);
+      }
       const needsApproval = cf.requireApproval && !input.approveNow;
+      if (existing && existing.websiteId === input.websiteId && existing.state !== 'inactive') {
+        // Idempotent re-publish of the same hostname for the same website (e.g. after a redeploy or a tunnel change):
+        // update the target port/deployment, then re-run the ingress + DNS upsert (or wait for approval again).
+        await repo.update(existing.id, { deploymentId: input.deploymentId, port: input.port });
+        if (needsApproval) return { route: (await repo.update(existing.id, { state: 'pending_approval' }))!, requiresApproval: true };
+        return { route: await publishRoute((await repo.findById(existing.id))!, input.approvalRef ?? null), requiresApproval: false };
+      }
       const route = await repo.create({ id: newId('route'), websiteId: input.websiteId, deploymentId: input.deploymentId, hostname, port: input.port, state: needsApproval ? 'pending_approval' : 'approved', approvalRequired: needsApproval, approvalRef: input.approvalRef ?? null });
       if (!needsApproval) return { route: await publishRoute(route, input.approvalRef ?? null), requiresApproval: false };
       return { route, requiresApproval: true };
@@ -218,9 +259,10 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
       await repo.update(route.id, { state: 'unpublishing' });
       if (cf.enabled) {
         try {
-          const cfg = await client.getTunnelConfig();
+          const cfg = await readConfig();
           const ingress = cfg.ingress.filter((r) => (r.hostname ?? '').toLowerCase() !== route.hostname);
           await client.putTunnelConfig({ ...cfg, ingress });
+          await saveSnapshot(ingress);
           if (route.dnsRecordId && cf.zoneId) {
             try { await client.deleteDnsRecord(cf.zoneId, route.dnsRecordId); } catch { /* DNS record may already be gone */ }
           }
@@ -246,7 +288,7 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
       const routes = await repo.listAll();
       const active = routes.filter((r) => r.state === 'active');
       const managed = new Map(routes.map((r) => [r.hostname.toLowerCase(), r]));
-      const cfg = await client.getTunnelConfig();
+      const cfg = await readConfig();
       const desired = new Map(active.map((r) => [r.hostname.toLowerCase(), serviceFor(r.port)]));
       const actual = new Map(cfg.ingress.filter((r) => r.hostname).map((r) => [(r.hostname ?? '').toLowerCase(), r.service]));
       const drift: Array<{ hostname: string; issue: string }> = [];
@@ -268,12 +310,14 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
 
       let fixed = false;
       if (fix && drift.length > 0) {
-        // Preserve operator rules (and their order) and the catch-all rules; only add/replace WebFactory hostnames.
-        const foreign = cfg.ingress.filter((r) => r.hostname && !managed.has(r.hostname.toLowerCase()));
+        // Preserve operator rules (and their order, incl. last-known ones from the snapshot) and the catch-all rules;
+        // only add/replace WebFactory hostnames.
+        const foreign = await preservedRules(cfg, new Set(managed.keys()));
         const catchAll = cfg.ingress.filter((r) => !r.hostname);
         const ours: CfIngressRule[] = active.map((r) => ({ hostname: r.hostname, service: serviceFor(r.port) }));
         const ingress: CfIngressRule[] = [...ours, ...foreign, ...(catchAll.length ? catchAll : [{ service: 'http_status:404' }])];
         await client.putTunnelConfig({ ...cfg, ingress });
+        await saveSnapshot(ingress);
         fixed = true;
       }
       return { drift, fixed, unmanaged };
@@ -293,12 +337,14 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
     assertConfigured();
     await repo.update(route.id, { state: 'provisioning', approvalRef, lastError: null });
     try {
-      // 1) Tunnel ingress: preserve existing hostname rules (other sites + operator routes), upsert ours.
-      const cfg = await client.getTunnelConfig();
-      const others = cfg.ingress.filter((r) => r.hostname && r.hostname.toLowerCase() !== route.hostname);
+      // 1) Tunnel ingress: preserve existing hostname rules (other sites + operator routes, incl. last-known ones
+      //    from the snapshot if Cloudflare's read came back partial), upsert ours.
+      const cfg = await readConfig();
+      const others = await preservedRules(cfg, new Set([route.hostname.toLowerCase()]));
       const catchAll = cfg.ingress.filter((r) => !r.hostname);
       const ingress: CfIngressRule[] = [...others, { hostname: route.hostname, service: serviceFor(route.port) }, ...(catchAll.length ? catchAll : [{ service: 'http_status:404' }])];
       await client.putTunnelConfig({ ...cfg, ingress });
+      await saveSnapshot(ingress);
       // 2) DNS: CNAME hostname → <tunnelId>.cfargotunnel.com (proxied).
       let dnsRecordId = route.dnsRecordId;
       if (cf.zoneId) {

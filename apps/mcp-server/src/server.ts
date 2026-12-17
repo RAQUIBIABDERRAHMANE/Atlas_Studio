@@ -350,7 +350,8 @@ export function buildMcpServer(options: McpServerOptions): McpServer {
     const dep = args.deployment_id ? await platform.deployments.findById(args.deployment_id) : await platform.deployments.activeForWebsite(websiteId);
     if (!dep || dep.websiteId !== websiteId) throw new AppError('DEPLOYMENT_FAILED', 'No active deployment — call website_deploy first', 409);
     if (!dep.port || dep.healthState !== 'healthy') throw new AppError('DEPLOYMENT_FAILED', 'Active deployment is not healthy — the website must be deployed and healthy before publishing', 409);
-    const hostname = await platform.cloudflare.validateHostname(args.hostname);
+    const existingForHost = await platform.routes.findByHostname(args.hostname.trim().toLowerCase());
+    const hostname = await platform.cloudflare.validateHostname(args.hostname, existingForHost && existingForHost.websiteId === websiteId ? existingForHost.id : undefined);
     const request = await platform.cloudflare.request({ websiteId, deploymentId: dep.id, hostname, port: dep.port, approveNow: args.approve === true && !!args.approval_ref, approvalRef: args.approval_ref ?? null });
     const needsApproval = platform.config.cloudflare.requireApproval && !(args.approve === true && args.approval_ref);
     const op = await platform.operations.create({ kind: 'website.publish', websiteId, deploymentId: dep.id, stage: 'publishing', status: needsApproval ? 'awaiting_approval' : 'queued', approvalRequired: needsApproval, input: { hostname, routeId: request.route.id }, requestedBy: principal.userId, idempotencyKey: `publish:${websiteId}:${hostname}` });

@@ -494,7 +494,8 @@ export async function buildApiApp(opts: ApiAppOptions): Promise<FastifyInstance>
     if (!body.success) throw validationError('hostname is required');
     const dep = await platform.deployments.activeForWebsite(id);
     if (!dep?.port) throw new AppError('DEPLOYMENT_FAILED', 'Deploy the website before publishing it', 409);
-    const hostname = await platform.cloudflare.validateHostname(body.data.hostname);
+    const existingForHost = await platform.routes.findByHostname(body.data.hostname.trim().toLowerCase());
+    const hostname = await platform.cloudflare.validateHostname(body.data.hostname, existingForHost && existingForHost.websiteId === id ? existingForHost.id : undefined);
     // Record the domain on the blueprint version for traceability (without creating a new version).
     const reqRoute = await platform.cloudflare.request({ websiteId: id, deploymentId: dep.id, hostname, port: dep.port, approveNow: body.data.approve === true, approvalRef: body.data.approvalRef ?? null });
     await platform.audit.log({ actorId: p.userId, actorEmail: p.email, action: 'website.publish.request', targetType: 'website', targetId: id, metadata: { hostname, routeId: reqRoute.route.id } });

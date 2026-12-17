@@ -227,6 +227,60 @@ function cloudflareServiceWithRepo(repo: ReturnType<typeof inMemoryRoutes>['mk']
   });
 }
 
+describe('publish robustness', () => {
+  const cfCfg = loadConfig({ portRangeStart: 3000, portRangeEnd: 4000, portReserved: [], cloudflare: { enabled: true, apiToken: 'token-abc', accountId: 'acc', tunnelId: 'tun', zoneId: 'zone', baseDomains: ['example.com'], requireApproval: true } });
+
+  function fakeSettingsPool() {
+    const store = new Map<string, unknown>();
+    const pool = {
+      query: async (text: string, params: unknown[] = []) => {
+        if (/^SELECT value FROM settings/i.test(text)) return { rows: store.has(String(params[0])) ? [{ value: store.get(String(params[0])) }] : [], rowCount: 1 };
+        if (/^INSERT INTO settings/i.test(text)) { store.set(String(params[0]), JSON.parse(String(params[1]))); return { rows: [], rowCount: 1 }; }
+        return { rows: [], rowCount: 0 };
+      },
+    };
+    return { pool, store };
+  }
+
+  it('re-publishing the same hostname for the same website is idempotent (updates target, no HOSTNAME_TAKEN)', async () => {
+    const fake = new FakeCf();
+    const repo = inMemoryRoutes();
+    const svc = cloudflareServiceWithRepo(repo.mk, cfCfg, fake, { ok: true, status: 200 });
+    const first = await svc.request({ websiteId: 'web_1', deploymentId: 'dep_1', hostname: 'atlas-restaurant.example.com', port: 3001 });
+    await svc.approve(first.route.id, 'ticket-1');
+    const again = await svc.request({ websiteId: 'web_1', deploymentId: 'dep_2', hostname: 'atlas-restaurant.example.com', port: 3002, approveNow: true, approvalRef: 'ticket-2' });
+    expect(again.requiresApproval).toBe(false);
+    expect(again.route.id).toBe(first.route.id);
+    expect(again.route.state).toBe('active');
+    expect(again.route.port).toBe(3002);
+    const rules = fake.tunnelConfig.ingress.filter((r) => r.hostname === 'atlas-restaurant.example.com');
+    expect(rules).toEqual([{ hostname: 'atlas-restaurant.example.com', service: 'http://localhost:3002' }]);
+    // still taken for a different website
+    await expect(svc.request({ websiteId: 'web_2', deploymentId: 'dep_9', hostname: 'atlas-restaurant.example.com', port: 3003 })).rejects.toMatchObject({ code: 'HOSTNAME_TAKEN' });
+  });
+
+  it('a partial/empty Cloudflare config read never drops known hostname rules (snapshot guard)', async () => {
+    const fake = new FakeCf();
+    const repo = inMemoryRoutes();
+    const { pool } = fakeSettingsPool();
+    const svc = cloudflareService({
+      pool: pool as never, config: cfCfg, routeRepo: repo.mk as never, probeUrl: async () => ({ ok: true, status: 200 }),
+      client: cloudflareClient({ apiToken: 't', accountId: 'acc', tunnelId: 'tun', baseUrl: 'https://cf.test/client/v4', fetchImpl: fake.fetchImpl }),
+    });
+    // 1) first publish reads the real config (existing.example.com) and stores the snapshot
+    const r1 = await svc.request({ websiteId: 'web_1', deploymentId: 'dep_1', hostname: 'one.example.com', port: 3001, approveNow: true, approvalRef: 't' });
+    expect(r1.route.state).toBe('active');
+    expect(fake.tunnelConfig.ingress.filter((r) => r.hostname).map((r) => r.hostname)).toEqual(['existing.example.com', 'one.example.com']);
+    // 2) simulate a partial read: Cloudflare returns only the catch-all
+    fake.tunnelConfig = { ingress: [{ service: 'http_status:404' }], 'warp-routing': { enabled: false } };
+    const r2 = await svc.request({ websiteId: 'web_2', deploymentId: 'dep_2', hostname: 'two.example.com', port: 3002, approveNow: true, approvalRef: 't' });
+    expect(r2.route.state).toBe('active');
+    // existing + previously published rules were restored from the snapshot and kept
+    const hostnames = fake.tunnelConfig.ingress.filter((r) => r.hostname).map((r) => r.hostname);
+    expect(hostnames).toEqual(expect.arrayContaining(['existing.example.com', 'one.example.com', 'two.example.com']));
+  });
+});
+
 describe('deterministic AI provider', () => {
   const provider = deterministicProvider();
   const PROMPT = 'Create a modern restaurant website called Atlas Restaurant. Use a premium design with a menu, reservations, customer authentication, and an admin dashboard. Publish it at atlas-restaurant.my-domain.com.';
