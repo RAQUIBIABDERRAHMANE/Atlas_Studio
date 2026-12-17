@@ -73,6 +73,8 @@ export function loadConfig(overrides: Partial<PlatformConfig> = {}): PlatformCon
     provisionDatabaseUrl: env('PROVISION_DATABASE_URL', databaseUrl)!,
     siteDbHost: env('SITE_DB_HOST', 'localhost')!,
     siteDbPort: envInt('SITE_DB_PORT', 5432),
+    siteAccessHost: env('SITE_ACCESS_HOST', '127.0.0.1')!,
+    siteAccessMode: (env('SITE_ACCESS_MODE', 'host') === 'container' ? 'container' : 'host'),
     siteDbAdminUrl: env('SITE_DB_ADMIN_URL') ?? null,
     platformOwnerEmail: env('PLATFORM_OWNER_EMAIL', 'owner@webfactory.local')!,
     platformOwnerPassword: env('PLATFORM_OWNER_PASSWORD', 'change-me-now')!,

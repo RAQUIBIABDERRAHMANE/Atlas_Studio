@@ -85,6 +85,11 @@ export function pipelineService(deps: PipelineDeps) {
     return join(workspacesRoot, siteId, revisionId);
   }
 
+  /** Resolve a revision's workspace directory from its sourceRef (normalizes legacy Windows separators). */
+  function revisionDir(sourceRef: string): string {
+    return join(workspacesRoot, sourceRef.replace(/\\/g, '/'));
+  }
+
   async function setStatus(websiteId: string, status: WebsiteStatus): Promise<void> {
     await websites.update(websiteId, { status });
   }
@@ -121,11 +126,18 @@ export function pipelineService(deps: PipelineDeps) {
     try { return redactString(readFileSync(file, 'utf8')).slice(-4000); } catch { return ''; }
   }
 
-  async function waitForHealth(port: number, timeoutMs = 60_000): Promise<boolean> {
+  /** URL the control plane uses to reach a site's health endpoint (host-published port, or container name on the docker network). */
+  function siteHealthUrl(port: number, containerName?: string | null): string {
+    if (config.siteAccessMode === 'container' && containerName && !containerName.startsWith('local-')) return `http://${containerName}:3000/api/health`;
+    return `http://${config.siteAccessHost}:${port}/api/health`;
+  }
+
+  async function waitForHealth(port: number, timeoutMs = 60_000, containerName?: string | null): Promise<boolean> {
+    const url = siteHealthUrl(port, containerName);
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2500) });
+        const res = await fetch(url, { signal: AbortSignal.timeout(2500) });
         if (res.ok) return true;
       } catch { /* not up yet */ }
       await new Promise((r) => setTimeout(r, 1000));
@@ -191,8 +203,8 @@ export function pipelineService(deps: PipelineDeps) {
 
     const rev = await revisions.create({ id: newId('revision'), websiteId: website.id, blueprintVersion: bpRec.version, sourceRef: '', generatedManifest: {}, packageLock: packageLockFromPlan(plan) });
     const dir = workspaceDir(website.id, rev.id);
-    // sourceRef stored as the workspace path relative to workspacesRoot
-    await revisions.update(rev.id, { sourceRef: join(website.id, rev.id) });
+    // sourceRef is a portable POSIX-style path relative to workspacesRoot (works across host OSes and containers).
+    await revisions.update(rev.id, { sourceRef: `${website.id}/${rev.id}` });
 
     const w = new WorkspaceWriter(dir);
     generateWorkspace(w, bp, plan);
@@ -250,7 +262,7 @@ export function pipelineService(deps: PipelineDeps) {
       rev = gen.revision;
     }
     if (!rev) throw new AppError('GENERATION_FAILED', 'No revision available to preview', 500);
-    const dir = join(workspacesRoot, rev.sourceRef);
+    const dir = revisionDir(rev.sourceRef);
     const dbCreds = await siteDbCredentials(website);
 
     // Stop any previous preview for this website (latest revision wins).
@@ -276,15 +288,29 @@ export function pipelineService(deps: PipelineDeps) {
     let localLogFile: string | null = null;
 
     try {
+      const dockerMode = config.preview.mode === 'docker' && (await docker.available()).available;
+      const buildCtx = { workspaceDir: dir, revisionNumber: rev.revisionNumber, slug: website.slug, env: previewBuildEnv };
+      const imageTag = `wf-preview-${website.slug}:r${rev.revisionNumber}`;
+
       // Build (preview build carries the base path; production builds don't)
       await ops.advance(input.opId, { stage: 'building', progress: 72, message: `Building revision ${rev.revisionNumber} (preview)` });
-      const buildCtx = { workspaceDir: dir, revisionNumber: rev.revisionNumber, slug: website.slug, env: previewBuildEnv };
-      const buildRes = deps.buildRunner ? await deps.buildRunner(buildCtx) : await localBuild(buildCtx);
+      let buildOk = true;
+      let buildLogs = '';
+      if (dockerMode) {
+        // Docker image build performs the Next build with the preview base path — no local npm install/build needed.
+        try {
+          if (deps.buildRunner) { const r = await deps.buildRunner(buildCtx); buildOk = r.ok; buildLogs = r.logs; }
+          else await docker.build({ contextDir: dir, tag: imageTag, buildArgs: { NEXT_BASE_PATH: basePath, NEXT_PUBLIC_BASE_PATH: basePath, NEXT_DIST_DIR: '.next-preview' } });
+        } catch (e) { buildOk = false; buildLogs = redactString((e as Error).message); }
+      } else {
+        const buildRes = deps.buildRunner ? await deps.buildRunner(buildCtx) : await localBuild(buildCtx);
+        buildOk = buildRes.ok; buildLogs = buildRes.logs;
+      }
       // A preview build uses the preview base path / dist dir, so it does NOT count as the production build.
-      await revisions.update(rev.id, { buildLogs: buildRes.logs, buildState: buildRes.ok ? (rev.buildState === 'validated' ? 'validated' : 'generated') : 'failed', error: buildRes.ok ? null : 'Build failed' });
-      if (!buildRes.ok) {
+      await revisions.update(rev.id, { buildLogs: buildLogs.slice(-12_000), buildState: buildOk ? (rev.buildState === 'validated' ? 'validated' : 'generated') : 'failed', error: buildOk ? null : 'Build failed' });
+      if (!buildOk) {
         await previews.update(preview.id, { status: 'failed', error: 'Build failed — see build logs' });
-        throw new AppError('BUILD_FAILED', 'The generated application failed to build. Check the build logs for details.', 500, { logs: buildRes.logs.slice(-3000) });
+        throw new AppError('BUILD_FAILED', 'The generated application failed to build. Check the build logs for details.', 500, { logs: buildLogs.slice(-3000) });
       }
 
       // Port
@@ -292,10 +318,8 @@ export function pipelineService(deps: PipelineDeps) {
 
       // Start
       await ops.advance(input.opId, { stage: 'starting_preview', progress: 80, message: `Starting preview container on port ${port}` });
-      if (config.preview.mode === 'docker' && (await docker.available()).available) {
+      if (dockerMode) {
         containerName = `wf-preview-${website.id.replace(/[^a-zA-Z0-9]/g, '').slice(-12)}`;
-        const imageTag = `wf-preview-${website.slug}:r${rev.revisionNumber}`;
-        await docker.build({ contextDir: dir, tag: imageTag, buildArgs: { NEXT_BASE_PATH: basePath, NEXT_PUBLIC_BASE_PATH: basePath, NEXT_DIST_DIR: '.next-preview' } });
         containerRef = await docker.runContainer({
           name: containerName, image: imageTag, hostPort: port, containerPort: 3000,
           env: { DATABASE_URL: dbCreds.url(config.docker.dbHost, config.siteDbPort), SESSION_SECRET: sessionSecret, COOKIE_SECURE: 'false', SITE_URL: `http://localhost:${port}`, NODE_ENV: 'production', NEXT_BASE_PATH: basePath, NEXT_PUBLIC_BASE_PATH: basePath, NEXT_DIST_DIR: '.next-preview' },
@@ -312,7 +336,7 @@ export function pipelineService(deps: PipelineDeps) {
 
       // Health
       await ops.advance(input.opId, { stage: 'health_check', progress: 90, message: 'Waiting for the preview to become healthy' });
-      const healthy = deps.healthPoll ? await deps.healthPoll(port, 60_000) : await waitForHealth(port, 60_000);
+      const healthy = deps.healthPoll ? await deps.healthPoll(port, 60_000) : await waitForHealth(port, 60_000, containerName);
       if (!healthy) {
         const logs = localLogFile ? readLog(localLogFile) : containerRef ? await docker.logs(containerRef, 80).catch(() => '') : '';
         await previews.update(preview.id, { status: 'failed', error: 'Health check failed' });
@@ -383,7 +407,7 @@ export function pipelineService(deps: PipelineDeps) {
       return deploy({ ...input, revisionId: gen.revision.id });
     }
     if (rev.buildState === 'failed') throw new AppError('BUILD_FAILED', `Revision ${rev.revisionNumber} failed its build and cannot be deployed`, 422);
-    const dir = join(workspacesRoot, rev.sourceRef);
+    const dir = revisionDir(rev.sourceRef);
     const dbCreds = await siteDbCredentials(website);
 
     await setStatus(website.id, 'deploying');
@@ -430,7 +454,7 @@ export function pipelineService(deps: PipelineDeps) {
 
       // Health check — only mark healthy after it passes (FR-DP-07).
       await ops.advance(input.opId, { stage: 'health_check', progress: 85, message: 'Running health check' });
-      const healthy = deps.healthPoll ? await deps.healthPoll(port, 90_000) : await waitForHealth(port, 90_000);
+      const healthy = deps.healthPoll ? await deps.healthPoll(port, 90_000) : await waitForHealth(port, 90_000, containerName);
       if (!healthy) {
         const logs = await docker.logs(containerRef, 100).catch(() => '');
         await deployments.update(deployment.id, { status: 'failed', healthState: 'unhealthy', error: 'Health check failed', logsExcerpt: logs.slice(-2000), stoppedAt: new Date().toISOString() });
@@ -493,7 +517,7 @@ export function pipelineService(deps: PipelineDeps) {
     const info = await docker.inspect(dep.containerName);
     if (!info) throw new AppError('DEPLOYMENT_FAILED', `Container '${dep.containerName}' no longer exists`, 500);
     if (restart) await docker.restart(dep.containerName); else await docker.start(dep.containerName);
-    const healthy = dep.port ? await waitForHealth(dep.port, 60_000) : false;
+    const healthy = dep.port ? await waitForHealth(dep.port, 60_000, dep.containerName) : false;
     await deployments.update(dep.id, { status: healthy ? 'healthy' : 'unhealthy', healthState: healthy ? 'healthy' : 'unhealthy' });
     await setStatus(websiteId, healthy ? 'healthy' : 'failed');
     if (!healthy) throw new AppError('HEALTH_CHECK_FAILED', 'Deployment did not become healthy after ' + (restart ? 'restart' : 'start'), 500);
@@ -517,7 +541,7 @@ export function pipelineService(deps: PipelineDeps) {
     }
     if (!info.running) await docker.start(candidate.containerName);
     const port = candidate.port ?? info.port;
-    const healthy = port ? await waitForHealth(port, 60_000) : false;
+    const healthy = port ? await waitForHealth(port, 60_000, candidate.containerName) : false;
     if (!healthy) throw new AppError('HEALTH_CHECK_FAILED', 'Rolled-back deployment failed its health check', 500);
     if (port) await ports.markActive(port, candidate.id);
     const oldPort = await switchActiveDeployment(websiteId, candidate.id, port ?? 0);

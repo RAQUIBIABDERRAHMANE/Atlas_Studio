@@ -46,22 +46,35 @@ CF_REQUIRE_APPROVAL=true
 
 > `SITE_DB_HOST` must be reachable **from the host** by the platform when it applies migrations at generation time. With the compose file below Postgres is published only inside the compose network; either publish it on `127.0.0.1:5432` (add `ports: ["127.0.0.1:5432:5432"]` to the `postgres` service) and set `SITE_DB_HOST=127.0.0.1`, or run the API with `network_mode: host`. Containers reach it as `postgres:5432` via `DOCKER_DB_HOST`.
 
-## 3. Start the platform
+## 3. Start the platform (all in Docker)
 
 ```bash
 docker compose -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml logs -f api      # migrations + seed run on start
-curl -s http://127.0.0.1:4100/api/health
 ```
 
-What the compose stack does:
+What this brings up (image `openbot-webfactory:latest` built from `Dockerfile.platform`):
 
-- `postgres` — platform DB, network alias `postgres` on `webfactory`.
-- `api` — runs `db:migrate`, `db:seed`, then the Fastify API on `:4100`. Mounts the Docker socket (control plane only) and the workspaces volume. Needs the repo bind-mount so it can `npm install` (or build an image with deps baked in — recommended for production; see below).
-- `web` — Next.js dashboard on `:4000` (proxies `/api` and `/preview` to `api`).
-- `mcp-http` — streamable HTTP MCP on `127.0.0.1:4110/mcp` for remote Atlas.
+| Service | Container | Port (host) | Notes |
+| --- | --- | --- | --- |
+| `postgres` | `webfactory-postgres` | internal `5432` | Platform DB on the `webfactory` network (alias `postgres`) |
+| `api` | `webfactory-api` | `127.0.0.1:4100` | Runs `db:migrate && db:seed && api`. Mounts `/var/run/docker.sock` (control plane only) and `./workspaces`; has the Docker CLI + buildx plugin to build/run website containers |
+| `web` | `webfactory-web` | `127.0.0.1:4000` | Next.js dashboard (rewrites `/api` and `/preview` to `http://api:4100`) |
+| `mcp-http` | `webfactory-mcp-http` | `127.0.0.1:4110` | Streamable-HTTP MCP (`/mcp`, `Authorization: Bearer wf_…`) |
 
-**Recommended hardening for production:** replace the `node:22-bookworm-slim` + `npm install` command with an image built from this repo (`npm ci --omit=dev` baked in), and keep the bind-mounts to a minimum. The compose file is a working baseline.
+How the containerized control plane talks to sites:
+
+- Site containers are started on the same `webfactory` network and published on the host loopback (`127.0.0.1:<port>:3000`) for the Cloudflare Tunnel.
+- `SITE_ACCESS_MODE=container` makes the API reach site containers by name (`<container>:3000`) for health checks and the preview gateway — no reliance on host loopback from inside the container.
+- `SITE_DB_HOST=postgres` / `DOCKER_DB_HOST=postgres`: site databases are provisioned and migrated over the compose network.
+- `PREVIEW_MODE=docker` is forced in compose (local tsx previews are for host dev only).
+- `./workspaces` is bind-mounted at `/var/lib/openbot-webfactory/workspaces`; Docker build contexts are read there and uploaded to the daemon by the CLI, so it works with Docker-out-of-Docker (Docker Desktop or a Linux host).
+- `PORT_RESERVED` defaults to the platform ports (`4100,4000,4110,5432`) so they are never allocated to a website.
+
+Health check: `curl -s http://127.0.0.1:4100/api/health` → `{"status":"ok","db":true}`; open `http://localhost:4000`.
+
+> **Docker Desktop DNS note:** image builds inside containers (`npm install`) need Docker's embedded DNS to resolve the npm registry. If `docker run --rm alpine nslookup registry.npmjs.org` hangs on your machine, restart Docker Desktop (or fix the host DNS) before using Docker-mode previews/builds.
+
+**Alternative (dev on the host, only Postgres in Docker):** `docker compose up -d postgres`, then `npm run api` / `npm run web` / `npm run mcp` (see README). Keep `PREVIEW_MODE=local` and `SITE_ACCESS_MODE=host` for that mode.
 
 ### Reverse proxy / tunnel for the platform itself
 

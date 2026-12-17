@@ -710,13 +710,15 @@ export async function buildApiApp(opts: ApiAppOptions): Promise<FastifyInstance>
     const qIndex = req.raw.url?.indexOf('?') ?? -1;
     const search = qIndex >= 0 ? req.raw.url!.slice(qIndex) : '';
     const upstreamPath = '/' + rest.replace(/^\/+/, '');
-    const upstream = `http://127.0.0.1:${preview.port}${upstreamPath}${search}`;
+    const viaContainer = config.siteAccessMode === 'container' && preview.containerName && !preview.containerName.startsWith('local-');
+    const upstreamHost = viaContainer ? `${preview.containerName}:3000` : `${config.siteAccessHost}:${preview.port}`;
+    const upstream = `http://${upstreamHost}${upstreamPath}${search}`;
     const headers: Record<string, string> = {};
     for (const h of ['accept', 'content-type', 'cookie', 'user-agent', 'accept-language', 'x-requested-with']) {
       const v = req.headers[h];
       if (typeof v === 'string') headers[h] = v;
     }
-    headers.host = `127.0.0.1:${preview.port}`;
+    headers.host = upstreamHost;
     let body: Buffer | undefined;
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       body = typeof req.body === 'string' ? Buffer.from(req.body) : Buffer.isBuffer(req.body) ? req.body : req.body ? Buffer.from(JSON.stringify(req.body)) : undefined;

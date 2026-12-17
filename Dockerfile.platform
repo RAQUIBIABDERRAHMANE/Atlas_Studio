@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+# OpenBot WebFactory control-plane image — shared by the api, web and mcp-http services.
+# The API/MCP containers talk to the host Docker daemon through the mounted socket; only the
+# docker CLI is copied in (generated website containers never receive it).
+FROM node:22-bookworm-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/api/package.json apps/api/
+COPY apps/mcp-server/package.json apps/mcp-server/
+COPY apps/web/package.json apps/web/
+COPY packages/auth/package.json packages/auth/
+COPY packages/blueprint/package.json packages/blueprint/
+COPY packages/core/package.json packages/core/
+COPY packages/db/package.json packages/db/
+COPY packages/generator/package.json packages/generator/
+COPY packages/registry-components/package.json packages/registry-components/
+COPY packages/registry-modules/package.json packages/registry-modules/
+COPY packages/registry-schemas/package.json packages/registry-schemas/
+COPY packages/shared/package.json packages/shared/
+RUN npm ci --no-audit --no-fund
+
+FROM node:22-bookworm-slim AS build
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+# The dashboard rewrites /api and /preview to the compose service name at build time.
+ENV WF_API_ORIGIN=http://api:4100 \
+    NEXT_TELEMETRY_DISABLED=1
+RUN npm run build --workspace apps/web
+
+FROM node:22-bookworm-slim AS runner
+# Docker CLI + buildx plugin only — they talk to the host daemon via the mounted /var/run/docker.sock.
+# buildx makes in-container `docker build` use BuildKit (same as host builds; legacy builder stalls).
+COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker/buildx-bin:latest /buildx /usr/local/lib/docker/cli-plugins/docker-buildx
+RUN chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1
+COPY --from=build /app ./
+EXPOSE 4100 4000 4110
+CMD ["npm", "run", "api"]

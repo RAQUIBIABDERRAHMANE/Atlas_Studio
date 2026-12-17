@@ -312,7 +312,7 @@ export function buildMcpServer(options: McpServerOptions): McpServer {
     if (env.status === 'accepted') runInBackground(env.operation_id as string, async (opId) => {
       const rev = args.revision_id ? await platform.revisions.findById(args.revision_id) : await platform.revisions.latest(args.website_id);
       if (!rev) throw new AppError('NOT_FOUND', 'No revision to build — run website_generate first', 404);
-      const workspaceDir = `${platform.config.workspacesDir}/${rev.sourceRef}`;
+      const workspaceDir = `${platform.config.workspacesDir}/${rev.sourceRef.replace(/\\/g, '/')}`;
       await platform.operations.advance(opId, { stage: 'building', progress: 30, message: `Building revision ${rev.revisionNumber}` });
       const res = await platform.pipeline.runBuild({ workspaceDir, revisionNumber: rev.revisionNumber, slug: '' });
       await platform.revisions.update(rev.id, { buildLogs: res.logs, buildState: res.ok ? 'built' : 'failed', error: res.ok ? null : 'Build failed' });

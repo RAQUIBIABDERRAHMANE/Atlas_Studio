@@ -27,7 +27,17 @@ docs/             Architecture, plan, deployment, security, MCP tools, registrie
 scripts/          e2e-demo.ts (MCP-driven end-to-end demonstration)
 ```
 
-## Quick start (dev, Windows or Linux)
+## Quick start — everything in Docker
+
+```bash
+cp .env.example .env          # edit SESSION_SECRET, POSTGRES_PASSWORD, PLATFORM_OWNER_PASSWORD (+ CF_* for publishing)
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+Dashboard → http://localhost:4000 · API → http://localhost:4100/api/health · MCP HTTP → http://127.0.0.1:4110/mcp.
+This starts PostgreSQL, the API (with Docker CLI/buildx to build and run website containers), the dashboard and the MCP HTTP server. See [docs/deployment.md](docs/deployment.md) for details.
+
+## Quick start (dev on the host, Windows or Linux)
 
 Prerequisites: Node.js ≥ 22, Docker (for PostgreSQL + deployments), npm.
 

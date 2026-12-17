@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+.next
+**/.next
+workspaces
+.git
+.env
+.env.*
+!.env.example
+data
+*.log
+*.tsbuildinfo

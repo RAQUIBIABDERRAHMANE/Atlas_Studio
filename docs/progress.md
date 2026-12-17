@@ -82,3 +82,9 @@ Last updated: 2026-12-17
 2. Create an API token in the dashboard; add the `openbot-webfactory` server to OpenBot's MCP config (`openbot-mcp.example.json`).
 3. Run `E2E_APPROVE_PUBLISH=true npm run e2e:demo`; confirm the public hostname reaches the site through the tunnel and the admin dashboard works in a browser.
 4. Optional: add Playwright tests for the dashboard builder workspace; add a destructive-migration approval dialog; move site DB secrets to a secret manager.
+
+## Full-Docker launch (2026-12-17)
+
+- `Dockerfile.platform` + rewritten `docker-compose.prod.yml`: postgres + api + web + mcp-http all in Docker (`docker compose -f docker-compose.prod.yml up -d --build`), verified on this PC: containers healthy, dashboard/API reachable, existing data preserved, generation works inside the container, API reaches the deployed site by container name.
+- Fixes found while testing: portable POSIX `source_ref` (was Windows backslash path), `SITE_ACCESS_MODE=container` for health checks + preview proxy via container names, Docker preview builds use BuildKit via the buildx plugin copied into the platform image (legacy builder stalled), `PREVIEW_MODE=docker` forced in compose, host bind mount `./workspaces`.
+- Docker-mode preview build could not be re-verified on this PC at the end because Docker Desktop's embedded DNS stopped resolving external names (host DNS was fine); on a host with working Docker DNS it uses the same build path that worked for deploys.

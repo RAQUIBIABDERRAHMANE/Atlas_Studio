@@ -47,6 +47,10 @@ export interface PlatformConfig {
   provisionDatabaseUrl: string;
   siteDbHost: string;
   siteDbPort: number;
+  /** Host used by the control plane to reach a deployed site's published port (127.0.0.1 on the host, host.docker.internal when the API runs in Docker). */
+  siteAccessHost: string;
+  /** `host` = reach site containers via SITE_ACCESS_HOST:<published port>; `container` = reach them by container name:3000 on the shared docker network (control plane running in Docker). */
+  siteAccessMode: 'host' | 'container';
   siteDbAdminUrl: string | null;
   platformOwnerEmail: string;
   platformOwnerPassword: string;
