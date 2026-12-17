@@ -38,7 +38,7 @@ No Global API Key, no account-wide admin.
    - On error: route → `failed` with a sanitized `last_error` (no token material); safe to retry.
 3. **Status** — `website_status` returns `public_url: https://<hostname>` and the routes list; `cloudflare_routes_list` shows all routes and Cloudflare config state.
 4. **Unpublish** — `website_unpublish` / dashboard: removes the hostname from tunnel ingress (again preserving other rules), deletes the DNS record, marks the route `inactive`; if no active route remains the website returns to `healthy`.
-5. **Reconcile** — `cloudflare_reconcile { fix? }` compares desired (active DB routes) with actual tunnel ingress and reports drift (missing, wrong target, stray hostname); `fix: true` pushes desired state.
+5. **Reconcile** — `cloudflare_reconcile { fix? }` compares desired (active WebFactory routes) with actual tunnel ingress. Drift is reported **only for WebFactory-managed hostnames** (active route missing or pointing at the wrong port; a route that is no longer active but still present in the tunnel). Other hostnames in the same tunnel are returned as `unmanaged` and are never modified: `fix: true` re-adds/fixes WebFactory routes, removes stale WebFactory rules, and preserves operator rules, their order, the catch-all rule and other config fields (e.g. `warp-routing`).
 
 ## Example
 

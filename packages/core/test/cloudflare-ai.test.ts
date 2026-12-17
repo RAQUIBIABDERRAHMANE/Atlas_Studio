@@ -23,7 +23,7 @@ describe('hostname validation', () => {
 
 // ── In-memory fake Cloudflare API ───────────────────────────────────────────
 class FakeCf {
-  tunnelConfig: { ingress: Array<{ hostname?: string; service: string }> } = { ingress: [{ hostname: 'existing.example.com', service: 'http://localhost:4999' }, { service: 'http_status:404' }] };
+  tunnelConfig: { ingress: Array<{ hostname?: string; service: string }>; [key: string]: unknown } = { ingress: [{ hostname: 'existing.example.com', service: 'http://localhost:4999' }, { service: 'http_status:404' }], 'warp-routing': { enabled: false } };
   dns: Array<{ id: string; type: string; name: string; content: string }> = [];
   calls: Array<{ method: string; path: string; body?: unknown }> = [];
   failNext: { status: number; message: string } | null = null;
@@ -54,10 +54,12 @@ describe('Cloudflare API client (mock server)', () => {
     const client = cloudflareClient({ apiToken: 't', accountId: 'acc', tunnelId: 'tun', baseUrl: 'https://cf.test/client/v4', fetchImpl: fake.fetchImpl });
     const cfg = await client.getTunnelConfig();
     expect(cfg.ingress[0].hostname).toBe('existing.example.com');
-    await client.putTunnelConfig({ ingress: [...cfg.ingress.filter((r) => r.hostname), { hostname: 'new.example.com', service: 'http://localhost:3005' }] });
+    await client.putTunnelConfig({ ...cfg, ingress: [...cfg.ingress.filter((r) => r.hostname), { hostname: 'new.example.com', service: 'http://localhost:3005' }] });
     // catch-all was re-added automatically at the end
     expect(fake.tunnelConfig.ingress[fake.tunnelConfig.ingress.length - 1].service).toBe('http_status:404');
     expect(fake.tunnelConfig.ingress.filter((r) => r.hostname)).toHaveLength(2);
+    // operator fields like warp-routing are preserved verbatim on write
+    expect(fake.tunnelConfig['warp-routing']).toEqual({ enabled: false });
   });
 
   it('rejects with a CloudflareError carrying a sanitized message and never leaks the token', async () => {
@@ -176,21 +178,34 @@ describe('publish approval flow', () => {
     expect(fake.dns).toHaveLength(0);
   });
 
-  it('reconcile() reports drift against the tunnel config and can fix it', async () => {
+  it('reconcile() reports drift only for WebFactory-managed routes and preserves operator rules when fixing', async () => {
     const fake = new FakeCf();
     const repo = inMemoryRoutes();
     const svc = cloudflareServiceWithRepo(repo.mk, cfCfg, fake, { ok: true, status: 200 });
     const { route } = await svc.request({ websiteId: 'web_1', deploymentId: 'dep_1', hostname: 'atlas-restaurant.example.com', port: 3001 });
     await svc.approve(route.id, 'ticket-1');
-    fake.tunnelConfig = { ingress: [{ hostname: 'stray.example.com', service: 'http://localhost:1' }, { service: 'http_status:404' }] };
+    // Operator removes our rule and adds their own; an old WebFactory route is left behind in the tunnel.
+    fake.tunnelConfig = { ingress: [{ hostname: 'existing.example.com', service: 'http://localhost:4999' }, { hostname: 'stray.example.com', service: 'http://localhost:1' }, { hostname: 'old-site.example.com', service: 'http://localhost:3009' }, { service: 'http_status:404' }], 'warp-routing': { enabled: false } };
+    const old = await svc.request({ websiteId: 'web_2', deploymentId: 'dep_2', hostname: 'old-site.example.com', port: 3009 });
+    await svc.approve(old.route.id, 't');
+    await svc.unpublish(old.route.id); // inactive in WebFactory but re-add to tunnel to simulate drift
+    fake.tunnelConfig = { ingress: [{ hostname: 'existing.example.com', service: 'http://localhost:4999' }, { hostname: 'stray.example.com', service: 'http://localhost:1' }, { hostname: 'old-site.example.com', service: 'http://localhost:3009' }, { service: 'http_status:404' }], 'warp-routing': { enabled: false } };
     const drift = await svc.reconcile(false);
     const issues = drift.drift.map((d) => `${d.hostname}:${d.issue}`).join(' | ');
     expect(issues).toContain('atlas-restaurant.example.com:missing in tunnel configuration');
-    expect(issues).toContain('stray.example.com:present in tunnel configuration but not active in WebFactory');
+    expect(issues).toContain('old-site.example.com:route is inactive in WebFactory but still present in tunnel configuration');
+    expect(drift.drift.some((d) => d.hostname === 'stray.example.com' || d.hostname === 'existing.example.com')).toBe(false);
+    expect(drift.unmanaged).toEqual(expect.arrayContaining(['existing.example.com', 'stray.example.com']));
     const fixed = await svc.reconcile(true);
     expect(fixed.fixed).toBe(true);
+    const hostnames = fake.tunnelConfig.ingress.filter((r) => r.hostname).map((r) => r.hostname);
+    // operator rules preserved, stale managed rule removed, active route restored, catch-all + warp-routing kept
+    expect(hostnames).toEqual(expect.arrayContaining(['existing.example.com', 'stray.example.com', 'atlas-restaurant.example.com']));
+    expect(hostnames).not.toContain('old-site.example.com');
+    expect(fake.tunnelConfig.ingress[fake.tunnelConfig.ingress.length - 1].service).toBe('http_status:404');
+    expect(fake.tunnelConfig['warp-routing']).toEqual({ enabled: false });
     const after = await svc.reconcile(false);
-    expect(after.drift.filter((d) => d.hostname === 'atlas-restaurant.example.com')).toEqual([]);
+    expect(after.drift).toEqual([]);
   });
 
   it('approve without Cloudflare configured fails with a clear actionable error', async () => {

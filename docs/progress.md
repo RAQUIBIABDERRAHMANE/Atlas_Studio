@@ -44,10 +44,20 @@ Last updated: 2026-12-17
   website_create (restaurant-premium) → validate → generate (rev 1, 18 components, 5 modules) → preview (gateway 200, /api 200, forged token 401) → Docker deploy healthy → site renders → register (admin) / login / session → admin menu CRUD → public menu → reservation 201 → invalid 422 → admin lists reservation → admin 401 without auth → site DB tables present → reservation row in site DB → publish → awaiting_approval (public_url null).
 - Manual checks: delete lifecycle (container, port reservation, route, DB dropped), container hardening via `docker inspect` (User=app, ReadOnly, CapDrop=ALL, Memory 512MB, NanoCpus 0.5, Pids 128, no mounts, no docker socket), publish approve without Cloudflare config → `CLOUDFLARE_ERROR` with sanitized message.
 
+## Cloudflare live status (2026-12-17, credentials supplied)
+
+- Credentials configured in `.env` (server-side, gitignored): zone `firstdeploy.cloud` (zone id `c9ae…`), tunnel `samba` (`0231ca97-…`, remotely managed, healthy), base domain `firstdeploy.cloud`, approval required.
+- Live publish executed through the MCP approval flow (`website_publish` → `awaiting_approval` → `website_publish_approve` with approval_ref → `succeeded`):
+  - tunnel ingress now has 27 rules = the 25 existing operator rules (preserved verbatim) + `atlas-restaurant.firstdeploy.cloud → http://localhost:3001` + catch-all; `warp-routing` preserved;
+  - DNS: proxied CNAME `atlas-restaurant.firstdeploy.cloud → 0231ca97-….cfargotunnel.com` created;
+  - website lifecycle `published`, `public_url = https://atlas-restaurant.firstdeploy.cloud`; `cloudflare_reconcile` → drift 0, unmanaged 25.
+- **Public endpoint returns 502** because the `samba` tunnel connector does not run on this dev PC: the local `cloudflared` Windows service runs a *different* tunnel (`5eeba6a0-…`, keycloak/syntic); `samba`'s ingress targets LAN hosts `192.168.11.x`, so `http://localhost:3001` resolves on the samba host, not here. The route will work once the platform runs on the host where the `samba` connector runs (the intended Linux server), or the ingress target is repointed at the platform host.
+- Fixed a reconcile defect found during the live test: `fix: true` now only adds/fixes/removes WebFactory-managed hostnames and preserves operator rules, their order, the catch-all and other config fields; foreign hostnames are reported as `unmanaged`.
+
 ## Pending features
 
-- **Live Cloudflare publish**: needs `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_TUNNEL_ID`, `CF_ZONE_ID` (+ `CF_BASE_DOMAINS`) on the host. Then `E2E_APPROVE_PUBLISH=true npm run e2e:demo` or dashboard Approve → verify `https://atlas-restaurant.<domain>/api/health`.
-- **Deployment to the Linux host**: compose file + docs are ready; needs host access and `.env`.
+- **Deployment to the Linux host** (where the `samba` connector runs): compose file + docs are ready; the Linux host (192.168.11.194 / Tailscale 100.105.191.28) was not reachable with the available SSH key from this PC. After deploying there, publish `atlas-restaurant.firstdeploy.cloud` (or another hostname) from that instance and verify `https://<hostname>/api/health` → 200.
+- The dev-instance route `atlas-restaurant.firstdeploy.cloud → http://localhost:3001` is currently live in the tunnel but returns 502 until the origin is on the connector's host; unpublish it from the dashboard/Routes or via `website_unpublish` if it should be removed in the meantime.
 - **Playwright browser E2E** for the dashboard UI (dashboard pages and preview were verified over HTTP; no browser automation was run here).
 - **Docker-mode preview** (`PREVIEW_MODE=docker`) was not re-run after the preview base-path change (local mode verified end to end; Docker preview image builds the same workspace with `NEXT_BASE_PATH` build args).
 - **Destructive migration approval UI**: manifests carry `destructive` flags and the pipeline refuses silent destructive runs by policy, but no current package has a destructive migration and there is no dedicated approval dialog yet.
@@ -62,8 +72,8 @@ Last updated: 2026-12-17
 
 ## Blockers (external)
 
-1. **Cloudflare credentials** — not available on the dev machine; integration implemented and mock-tested.
-2. **Linux server access** — not available in this session; deployment artifacts and instructions are complete.
+1. ~~Cloudflare credentials~~ — supplied and configured; live tunnel + DNS changes verified. Remaining: the `samba` connector's host is not this dev PC, so the public URL needs the platform deployed on that host.
+2. **Linux server access** — SSH to 192.168.11.194 timed out and root@100.105.191.28 (Tailscale) refused the available key; deployment artifacts and instructions are complete.
 3. **OpenBot/Atlas** is not installed on this machine; connection example and stdio/HTTP transports are provided; the MCP server was exercised with the official MCP SDK client in place of Atlas.
 
 ## Next actions

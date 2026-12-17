@@ -554,7 +554,7 @@ export function buildMcpServer(options: McpServerOptions): McpServer {
     requirePerm(principal, 'routes.manage');
     const r = await platform.cloudflare.reconcile(args.fix === true);
     await platform.audit.log({ actorId: principal.userId, actorEmail: principal.email, action: 'mcp.cloudflare_reconcile', metadata: { drift: r.drift.length, fixed: r.fixed } });
-    return { status: 'ok', drift: r.drift, fixed: r.fixed };
+    return { status: 'ok', drift: r.drift, fixed: r.fixed, unmanaged: r.unmanaged, note: 'Only WebFactory-managed hostnames are reported as drift or changed by fix; unmanaged rules in the same tunnel are preserved.' };
   });
 
   tool(server, 'templates_list', 'Alias for templates_search (list all curated templates).', {}, async () => {

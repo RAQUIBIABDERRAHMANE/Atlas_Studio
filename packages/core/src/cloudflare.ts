@@ -21,7 +21,8 @@ export interface CfIngressRule {
 
 export interface TunnelConfiguration {
   ingress: CfIngressRule[];
-  warpRouting?: { enabled?: boolean };
+  /** Any other tunnel config fields (e.g. `warp-routing`) are preserved verbatim on write. */
+  [key: string]: unknown;
 }
 
 interface CfEnvelope<T> {
@@ -76,7 +77,8 @@ export function cloudflareClient(opts: CfClientOptions) {
         // Remotely-managed tunnels without an explicit config have the catch-all rule only.
         return { ingress: [{ service: 'http_status:404' }] };
       }
-      return cfg;
+      // Keep every other field of the live config (e.g. warp-routing) so writes never drop operator settings.
+      return { ...cfg, ingress: cfg.ingress };
     },
 
     async putTunnelConfig(config: TunnelConfiguration): Promise<void> {
@@ -84,7 +86,8 @@ export function cloudflareClient(opts: CfClientOptions) {
       const ingress = [...config.ingress];
       const last = ingress[ingress.length - 1];
       if (!last || last.hostname) ingress.push({ service: 'http_status:404' });
-      await call('PUT', `/accounts/${opts.accountId}/cfd_tunnel/${opts.tunnelId}/configurations`, { config: { ingress } });
+      // Spread the full config so fields we don't manage (warp-routing, originRequest, …) are preserved.
+      await call('PUT', `/accounts/${opts.accountId}/cfd_tunnel/${opts.tunnelId}/configurations`, { config: { ...config, ingress } });
     },
 
     async listDnsRecords(zoneId: string, name?: string): Promise<Array<{ id: string; type: string; name: string; content: string; proxied?: boolean }>> {
@@ -231,29 +234,47 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
      * Reconcile desired (DB) vs actual (tunnel config): returns drift and optionally fixes it
      * by pushing ingress rules for all active routes and removing stale rules.
      */
-    async reconcile(fix = false): Promise<{ drift: Array<{ hostname: string; issue: string }>; fixed: boolean }> {
+    /**
+     * Compare desired (WebFactory-managed routes) with the actual tunnel ingress.
+     * Only hostnames that WebFactory owns (present in domain_routes) are ever modified:
+     * operator-managed rules in the same tunnel are reported as `unmanaged` and preserved verbatim.
+     */
+    async reconcile(fix = false): Promise<{ drift: Array<{ hostname: string; issue: string }>; fixed: boolean; unmanaged: string[] }> {
       assertConfigured();
-      const routes = (await repo.listAll()).filter((r) => r.state === 'active' || r.state === 'pending_approval' || r.state === 'failed');
+      const routes = await repo.listAll();
       const active = routes.filter((r) => r.state === 'active');
+      const managed = new Map(routes.map((r) => [r.hostname.toLowerCase(), r]));
       const cfg = await client.getTunnelConfig();
-      const desired = new Map(active.map((r) => [r.hostname, `http://localhost:${r.port}`]));
-      const drift: Array<{ hostname: string; issue: string }> = [];
+      const desired = new Map(active.map((r) => [r.hostname.toLowerCase(), `http://localhost:${r.port}`]));
       const actual = new Map(cfg.ingress.filter((r) => r.hostname).map((r) => [(r.hostname ?? '').toLowerCase(), r.service]));
+      const drift: Array<{ hostname: string; issue: string }> = [];
+      const unmanaged: string[] = [];
+
+      // 1) Active WebFactory routes must exist in the tunnel with the right target.
       for (const [h, svc] of desired) {
         if (!actual.has(h)) drift.push({ hostname: h, issue: 'missing in tunnel configuration' });
         else if (actual.get(h) !== svc) drift.push({ hostname: h, issue: `points to ${actual.get(h)} instead of ${svc}` });
       }
+      // 2) Ingress rules: stale rules for WebFactory routes that are no longer active are drift;
+      //    anything else is an operator-managed rule and is left alone.
       for (const h of actual.keys()) {
-        if (!desired.has(h)) drift.push({ hostname: h, issue: 'present in tunnel configuration but not active in WebFactory' });
+        if (desired.has(h)) continue;
+        const route = managed.get(h);
+        if (route) drift.push({ hostname: h, issue: `route is ${route.state} in WebFactory but still present in tunnel configuration` });
+        else unmanaged.push(h);
       }
+
       let fixed = false;
-      if (fix) {
-        const preserved = cfg.ingress.filter((r) => !r.hostname); // catch-all rules
-        const ingress: CfIngressRule[] = [...active.map((r) => ({ hostname: r.hostname, service: `http://localhost:${r.port}` })), ...preserved];
+      if (fix && drift.length > 0) {
+        // Preserve operator rules (and their order) and the catch-all rules; only add/replace WebFactory hostnames.
+        const foreign = cfg.ingress.filter((r) => r.hostname && !managed.has(r.hostname.toLowerCase()));
+        const catchAll = cfg.ingress.filter((r) => !r.hostname);
+        const ours: CfIngressRule[] = active.map((r) => ({ hostname: r.hostname, service: `http://localhost:${r.port}` }));
+        const ingress: CfIngressRule[] = [...ours, ...foreign, ...(catchAll.length ? catchAll : [{ service: 'http_status:404' }])];
         await client.putTunnelConfig({ ...cfg, ingress });
         fixed = true;
       }
-      return { drift, fixed };
+      return { drift, fixed, unmanaged };
     },
 
     /** Current state from the outside (DB + optional live check). */
