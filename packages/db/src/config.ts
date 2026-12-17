@@ -63,11 +63,15 @@ export function loadConfig(overrides: Partial<PlatformConfig> = {}): PlatformCon
   const portRangeStart = envInt('PORT_RANGE_START', 3000);
   const portRangeEnd = envInt('PORT_RANGE_END', 4000);
   const databaseUrl = env('DATABASE_URL', 'postgres://webfactory:webfactory@localhost:5432/webfactory')!;
+  const platformUrl = env('PLATFORM_URL', 'http://localhost:4100')!;
+  const cookieSecureRaw = env('COOKIE_SECURE');
+  const cookieSecure = cookieSecureRaw !== undefined ? ['1', 'true', 'yes', 'on'].includes(cookieSecureRaw.toLowerCase()) : platformUrl.startsWith('https://');
   const cfg: PlatformConfig = {
     nodeEnv: env('NODE_ENV', 'development')!,
     apiHost: env('API_HOST', '0.0.0.0')!,
     apiPort: envInt('API_PORT', 4100),
-    platformUrl: env('PLATFORM_URL', 'http://localhost:4100')!,
+    platformUrl,
+    cookieSecure,
     sessionSecret: env('SESSION_SECRET', 'dev-only-session-secret-change-me-please-32')!,
     databaseUrl,
     provisionDatabaseUrl: env('PROVISION_DATABASE_URL', databaseUrl)!,

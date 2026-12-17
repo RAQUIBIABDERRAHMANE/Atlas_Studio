@@ -100,14 +100,16 @@ export async function buildApiApp(opts: ApiAppOptions): Promise<FastifyInstance>
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) throw validationError('Email and password are required');
     const r = await auth.login({ id: newId('session'), email: parsed.data.email, password: parsed.data.password, ip: req.ip, userAgent: String(req.headers['user-agent'] ?? '') });
-    reply.header('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(r.token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}${config.nodeEnv === 'production' ? '; Secure' : ''}`);
+    // Secure is only set when the platform is actually served over HTTPS (or COOKIE_SECURE=true);
+    // a Secure cookie over plain http (e.g. http://<lan-ip>:4000) is silently dropped by browsers.
+    reply.header('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(r.token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}${config.cookieSecure ? '; Secure' : ''}`);
     await platform.audit.log({ actorId: r.user.id, actorEmail: r.user.email, action: 'auth.login', targetType: 'user', targetId: r.user.id, ip: req.ip });
     return { user: { id: r.user.id, email: r.user.email, name: r.user.name, role: r.user.role }, principal: r.principal };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
     await auth.logout(req.sessionToken);
-    reply.header('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    reply.header('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.cookieSecure ? '; Secure' : ''}`);
     return { ok: true };
   });
 

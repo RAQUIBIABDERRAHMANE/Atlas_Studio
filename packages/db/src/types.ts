@@ -42,6 +42,8 @@ export interface PlatformConfig {
   apiHost: string;
   apiPort: number;
   platformUrl: string;
+  /** Add the Secure attribute to the platform session cookie (default: true only when PLATFORM_URL is https). */
+  cookieSecure: boolean;
   sessionSecret: string;
   databaseUrl: string;
   provisionDatabaseUrl: string;
