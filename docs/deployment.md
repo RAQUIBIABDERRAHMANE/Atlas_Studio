@@ -72,6 +72,8 @@ How the containerized control plane talks to sites:
 
 Health check: `curl -s http://127.0.0.1:4100/api/health` → `{"status":"ok","db":true}`; open `http://localhost:4000`.
 
+All ports bind to `127.0.0.1` by default. To open the dashboard on the LAN set `WEB_BIND=0.0.0.0` in `.env` and run `docker compose -f docker-compose.prod.yml up -d web` (same for `API_BIND`, `MCP_BIND`; consider a TLS reverse proxy).
+
 > **Docker Desktop DNS note:** image builds inside containers (`npm install`) need Docker's embedded DNS to resolve the npm registry. If `docker run --rm alpine nslookup registry.npmjs.org` hangs on your machine, restart Docker Desktop (or fix the host DNS) before using Docker-mode previews/builds.
 
 **Alternative (dev on the host, only Postgres in Docker):** `docker compose up -d postgres`, then `npm run api` / `npm run web` / `npm run mcp` (see README). Keep `PREVIEW_MODE=local` and `SITE_ACCESS_MODE=host` for that mode.
