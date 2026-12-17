@@ -67,7 +67,11 @@ export function formatCell(value: unknown, type: string): string {
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<{ ok: boolean; status: number; data: T }> {
-  const res = await fetch(withBase(path), { credentials: 'same-origin', headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) }, ...init });
+  // Only declare a JSON body when one is actually sent: Fastify rejects an empty body with a JSON content type
+  // ("Body cannot be empty when content-type is set to 'application/json'"), which breaks DELETE requests.
+  const headers: Record<string, string> = { ...((init?.headers as Record<string, string> | undefined) ?? {}) };
+  if (init?.body !== undefined && init?.body !== null && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const res = await fetch(withBase(path), { credentials: 'same-origin', ...init, headers });
   const data = (await res.json().catch(() => ({}))) as T;
   return { ok: res.ok, status: res.status, data };
 }

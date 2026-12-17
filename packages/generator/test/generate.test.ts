@@ -109,6 +109,9 @@ describe('generator — restaurant (Atlas Restaurant)', () => {
     expect(client).toContain('refOptions');
     expect(client).toContain('f.reference ?');
     expect(client).toContain('step={f.type === \'number\' ? 1 : undefined}');
+    // admin api() must not send a JSON content-type on bodyless requests (DELETE) — Fastify rejects that with 400
+    expect(client).toContain("if (init?.body !== undefined && init?.body !== null && !headers['Content-Type'])");
+    expect(client).not.toContain("headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) }");
   });
 
   it('writes real validation and query handling in generated REST endpoints', () => {
