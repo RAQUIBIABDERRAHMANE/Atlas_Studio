@@ -286,8 +286,26 @@ export function ResourceFormClient({ user, resources, resource, item }: { user: 
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [message, setMessage] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
+  const [refOptions, setRefOptions] = React.useState<Record<string, Array<{ value: string; label: string }>>>({});
+  const [refLoading, setRefLoading] = React.useState(true);
   const cls = 'h-11 w-full rounded-md border border-[var(--wf-border)] bg-[var(--wf-background)] px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wf-ring)]';
   const canWrite = user.role === 'admin';
+
+  // Reference fields (e.g. category_id) are rendered as dropdowns populated from the referenced admin resource.
+  React.useEffect(() => {
+    let alive = true;
+    const refs = resource.fields.filter((f) => f.reference);
+    if (refs.length === 0) { setRefLoading(false); return; }
+    void Promise.all(refs.map(async (f) => {
+      const r = await api<{ items?: Array<Record<string, unknown>> }>('/api/admin/' + f.reference + '?page=1&pageSize=100');
+      const target = resources.find((x) => x.resource === f.reference || x.alias === f.reference);
+      const labelCol = target?.columns.find((c) => c.type === 'text')?.name ?? 'name';
+      const opts = (r.ok ? r.data.items ?? [] : []).map((it) => ({ value: String(it.id), label: String(it[labelCol] ?? it.id) }));
+      return [f.name, opts] as const;
+    })).then((pairs) => { if (alive) { setRefOptions(Object.fromEntries(pairs)); setRefLoading(false); } });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resource.resource]);
 
   if (editing && !canWrite) {
     return (
@@ -301,7 +319,9 @@ export function ResourceFormClient({ user, resources, resource, item }: { user: 
     e.preventDefault();
     const errs: Record<string, string> = {};
     for (const f of resource.fields) {
-      if (f.required && !values[f.name]?.trim()) errs[f.name] = f.label + ' is required.';
+      const raw = (values[f.name] ?? '').trim();
+      if (f.required && !raw) { errs[f.name] = f.label + ' is required.'; continue; }
+      if (raw && f.type === 'number' && !Number.isInteger(Number(raw))) errs[f.name] = f.label + ' must be a whole number (no decimals).';
     }
     setErrors(errs);
     if (Object.keys(errs).length) { setMessage({ type: 'error', text: 'Please fix the highlighted fields.' }); return; }
@@ -340,6 +360,11 @@ export function ResourceFormClient({ user, resources, resource, item }: { user: 
                 <label htmlFor={id} className="text-sm font-medium">{f.label}{f.required ? <span aria-hidden="true" className="ml-0.5 text-[var(--wf-destructive)]">*</span> : null}</label>
                 {f.type === 'textarea' ? (
                   <textarea id={id} name={f.name} rows={4} value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))} placeholder={f.placeholder} aria-invalid={!!err} className="w-full rounded-md border border-[var(--wf-border)] bg-[var(--wf-background)] px-3 py-2 text-sm" />
+                ) : f.reference ? (
+                  <select id={id} name={f.name} value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))} aria-invalid={!!err} className={cls}>
+                    <option value="">{refLoading ? 'Loading…' : (refOptions[f.name]?.length ? '— None —' : '— None (nothing to pick yet) —')}</option>
+                    {(refOptions[f.name] ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
                 ) : f.type === 'select' ? (
                   <select id={id} name={f.name} value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))} aria-invalid={!!err} className={cls}>
                     <option value="">Select…</option>
@@ -350,7 +375,7 @@ export function ResourceFormClient({ user, resources, resource, item }: { user: 
                     <option value="true">Yes</option><option value="false">No</option>
                   </select>
                 ) : (
-                  <input id={id} name={f.name} type={f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : f.type === 'datetime' ? 'datetime-local' : 'text'} value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))} placeholder={f.placeholder} aria-invalid={!!err} className={cls} />
+                  <input id={id} name={f.name} type={f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : f.type === 'datetime' ? 'datetime-local' : 'text'} step={f.type === 'number' ? 1 : undefined} value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))} placeholder={f.placeholder} aria-invalid={!!err} className={cls} />
                 )}
                 {err ? <p className="text-xs font-medium text-[var(--wf-destructive)]">{err}</p> : null}
               </div>

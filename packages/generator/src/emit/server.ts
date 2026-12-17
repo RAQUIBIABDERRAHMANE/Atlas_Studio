@@ -304,6 +304,35 @@ function coerceField(field: ResourceField, value: unknown): unknown {
   return s;
 }
 
+type FieldResult = { value?: unknown; error?: string; empty?: boolean };
+/** Validate + coerce one admin field value; returns a field-specific error message instead of a raw DB failure. */
+function validateField(field: ResourceField, raw: unknown): FieldResult {
+  if (raw === undefined || raw === null || raw === '') return { empty: true };
+  if (field.type === 'number') {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return { error: field.label + ' must be a number' };
+    if (!Number.isInteger(n)) return { error: field.label + ' must be a whole number (no decimals)' };
+    return { value: n };
+  }
+  if (field.type === 'boolean') return { value: raw === true || raw === 'true' || raw === 'on' || raw === '1' };
+  const str = String(raw);
+  if (field.type === 'date') { const m = /^\d{4}-\d{2}-\d{2}/.exec(str); return m ? { value: m[0] } : { error: field.label + ' must be a valid date (YYYY-MM-DD)' }; }
+  if (field.type === 'datetime') { const d = new Date(str); return Number.isNaN(d.getTime()) ? { error: field.label + ' must be a valid date/time' } : { value: d.toISOString() }; }
+  if (field.type === 'select' && field.options && field.options.length > 0 && !field.options.includes(str)) return { error: field.label + ' must be one of: ' + field.options.join(', ') };
+  return { value: str };
+}
+
+/** Map common PostgreSQL error codes to specific, safe user-facing messages. */
+function dbErrorResponse(e: unknown, res: ResourceDescriptor, action: 'create' | 'update'): { status: number; message: string } {
+  const code = (e as { code?: string }).code;
+  if (code === '23505') return { status: 409, message: 'A ' + res.labelSingular.toLowerCase() + ' with these unique values already exists' };
+  if (code === '23503') return { status: 422, message: 'A referenced record does not exist — pick an existing value from the dropdown' };
+  if (code === '23502') return { status: 422, message: 'A required field is missing' };
+  if (code === '23514') return { status: 422, message: 'A value is outside the allowed range (check numbers such as price or party size)' };
+  if (code === '22P02' || code === '22003') return { status: 422, message: 'A numeric or date value is invalid' };
+  return { status: 422, message: 'Could not ' + action + ' ' + res.labelSingular.toLowerCase() };
+}
+
 export async function statsFor(res: ResourceDescriptor): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   for (const s of res.stats ?? []) {
@@ -397,10 +426,10 @@ export function registerResources(app: FastifyInstance): void {
       const vals: unknown[] = [];
       const errors: Record<string, string> = {};
       for (const f of fields) {
-        const v = coerceField(f, body[f.name]);
-        if (f.required && (v === null || v === '')) { errors[f.name] = f.label + ' is required'; continue; }
-        if (v === null) continue;
-        cols.push(col(f.name)); vals.push(v);
+        const r = validateField(f, body[f.name]);
+        if (r.error) { errors[f.name] = r.error; continue; }
+        if (r.empty) { if (f.required) errors[f.name] = f.label + ' is required'; continue; }
+        cols.push(col(f.name)); vals.push(r.value);
       }
       if (Object.keys(errors).length) return reply.code(422).send({ error: { code: 'VALIDATION_ERROR', message: 'Please check the form', details: { fields: errors } } });
       cols.push(col(idCol)); vals.push(newId('rec'));
@@ -409,8 +438,8 @@ export function registerResources(app: FastifyInstance): void {
         const r = await query('INSERT INTO ' + col(res.table) + ' (' + cols.join(', ') + ') VALUES (' + placeholders + ') RETURNING *', vals);
         return reply.code(201).send({ item: r.rows[0] });
       } catch (e) {
-        const msg = (e as { code?: string }).code === '23505' ? 'A record with these unique values already exists' : 'Could not create ' + res.labelSingular.toLowerCase();
-        return reply.code((e as { code?: string }).code === '23505' ? 409 : 422).send({ error: { code: 'VALIDATION_ERROR', message: msg } });
+        const mapped = dbErrorResponse(e, res, 'create');
+        return reply.code(mapped.status).send({ error: { code: 'VALIDATION_ERROR', message: mapped.message } });
       }
     });
 
@@ -425,9 +454,10 @@ export function registerResources(app: FastifyInstance): void {
       let i = 1;
       for (const f of res.fields) {
         if (!(f.name in body)) continue;
-        const v = coerceField(f, body[f.name]);
-        if (f.required && (v === null || v === '')) { errors[f.name] = f.label + ' is required'; continue; }
-        sets.push(col(f.name) + ' = $' + i++); vals.push(v);
+        const r = validateField(f, body[f.name]);
+        if (r.error) { errors[f.name] = r.error; continue; }
+        if (r.empty) { if (f.required) { errors[f.name] = f.label + ' is required'; continue; } sets.push(col(f.name) + ' = $' + i++); vals.push(null); continue; }
+        sets.push(col(f.name) + ' = $' + i++); vals.push(r.value);
       }
       if (Object.keys(errors).length) return reply.code(422).send({ error: { code: 'VALIDATION_ERROR', message: 'Please check the form', details: { fields: errors } } });
       if (!sets.length) return reply.code(422).send({ error: { code: 'VALIDATION_ERROR', message: 'Nothing to update' } });
@@ -437,8 +467,8 @@ export function registerResources(app: FastifyInstance): void {
         if (!r.rows[0]) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: res.labelSingular + ' not found' } });
         return { item: r.rows[0] };
       } catch (e) {
-        const code = (e as { code?: string }).code;
-        return reply.code(code === '23505' ? 409 : 422).send({ error: { code: 'VALIDATION_ERROR', message: code === '23505' ? 'Duplicate unique value' : 'Could not update ' + res.labelSingular.toLowerCase() } });
+        const mapped = dbErrorResponse(e, res, 'update');
+        return reply.code(mapped.status).send({ error: { code: 'VALIDATION_ERROR', message: mapped.message } });
       }
     });
 

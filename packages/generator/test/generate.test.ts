@@ -98,6 +98,19 @@ describe('generator — restaurant (Atlas Restaurant)', () => {
     expect(files.get('components/admin/admin-client.tsx')!).toContain('canWrite');
   });
 
+  it('admin CRUD validates whole numbers, maps DB errors, and renders reference fields as dropdowns', () => {
+    const res = files.get('server/resources.ts')!;
+    expect(res).toContain('function validateField');
+    expect(res).toContain('whole number');
+    expect(res).toContain('function dbErrorResponse');
+    expect(res).toContain('23503');
+    expect(res).toContain('23514');
+    const client = files.get('components/admin/admin-client.tsx')!;
+    expect(client).toContain('refOptions');
+    expect(client).toContain('f.reference ?');
+    expect(client).toContain('step={f.type === \'number\' ? 1 : undefined}');
+  });
+
   it('writes real validation and query handling in generated REST endpoints', () => {
     const res = files.get('server/resources.ts')!;
     expect(res).toContain("app.get('/api/admin/stats'");
