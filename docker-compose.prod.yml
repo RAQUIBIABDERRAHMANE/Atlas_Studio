@@ -21,6 +21,9 @@ x-platform-env: &platform-env
   SITE_DB_PORT: "5432"
   # Control plane runs in Docker on the `webfactory` network → reach site containers by name.
   SITE_ACCESS_MODE: container
+  SITE_ACCESS_HOST: ${SITE_ACCESS_HOST:-127.0.0.1}
+  SITE_BIND_ADDRESS: ${SITE_BIND_ADDRESS:-127.0.0.1}
+  PUBLIC_SERVICE_HOST: ${PUBLIC_SERVICE_HOST:-localhost}
   WORKSPACES_DIR: /var/lib/openbot-webfactory/workspaces
   SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
   PLATFORM_OWNER_EMAIL: ${PLATFORM_OWNER_EMAIL:-owner@webfactory.local}
