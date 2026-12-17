@@ -137,7 +137,7 @@ export function dockerManager(config: PlatformConfig) {
         '--tmpfs', '/app/storage:rw,noexec,nosuid,size=64m',
         '--restart', 'unless-stopped',
         '-p', `127.0.0.1:${opts.hostPort}:${opts.containerPort}`,
-        '--health-cmd', `wget -qO- http://127.0.0.1:${opts.containerPort}/api/health || exit 1`,
+        '--health-cmd', `node -e "fetch('http://127.0.0.1:${opts.containerPort}/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"`,
         '--health-interval', '15s', '--health-timeout', '5s', '--health-start-period', '25s', '--health-retries', '4',
       ];
       if (opts.network ?? config.docker.network) args.push('--network', opts.network ?? config.docker.network);

@@ -27,7 +27,8 @@ describe('generator — restaurant (Atlas Restaurant)', () => {
     expect(d).toMatch(/USER app/);
     expect(d).toMatch(/HEALTHCHECK/);
     expect(d).toMatch(/\/api\/health/);
-    expect(d).toMatch(/adduser -S app/);
+    expect(d).toMatch(/useradd --system/);
+    expect(d).toMatch(/FROM node:22-bookworm-slim/);
   });
 
   it('includes the selected backend modules and routes', () => {
