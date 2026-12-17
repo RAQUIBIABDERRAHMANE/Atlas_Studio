@@ -344,7 +344,9 @@ export function pipelineService(deps: PipelineDeps) {
       }
       const ready = (await previews.update(preview.id, { status: 'ready', startedAt: new Date().toISOString() }))!;
       await ports.markActive(port, null);
-      await setStatus(website.id, 'preview_ready');
+      // A ready preview must not downgrade a website that is already deployed/published.
+      const currentSite = await websites.findById(website.id);
+      if (currentSite && currentSite.status !== 'published' && currentSite.status !== 'healthy') await setStatus(website.id, 'preview_ready');
       await ops.advance(input.opId, { stage: 'health_check', progress: 96, message: 'Health check passed' });
       await ops.advance(input.opId, { stage: 'preview_ready', progress: 100, message: `Preview ready on revision ${rev.revisionNumber}`, data: { previewId: ready.id, revision: rev.revisionNumber, port } });
 

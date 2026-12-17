@@ -158,6 +158,8 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
   });
 
   const target = `${cf.tunnelId}.cfargotunnel.com`;
+  // Ingress target for a site port: localhost when the tunnel connector runs on the site host, or the site host's LAN IP.
+  const serviceFor = (port: number) => `http://${config.publicServiceHost}:${port}`;
 
   function assertConfigured(): void {
     if (!cf.enabled) throw new AppError('CLOUDFLARE_ERROR', 'Cloudflare integration is disabled (set CLOUDFLARE_ENABLED=true and credentials)', 503);
@@ -245,7 +247,7 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
       const active = routes.filter((r) => r.state === 'active');
       const managed = new Map(routes.map((r) => [r.hostname.toLowerCase(), r]));
       const cfg = await client.getTunnelConfig();
-      const desired = new Map(active.map((r) => [r.hostname.toLowerCase(), `http://localhost:${r.port}`]));
+      const desired = new Map(active.map((r) => [r.hostname.toLowerCase(), serviceFor(r.port)]));
       const actual = new Map(cfg.ingress.filter((r) => r.hostname).map((r) => [(r.hostname ?? '').toLowerCase(), r.service]));
       const drift: Array<{ hostname: string; issue: string }> = [];
       const unmanaged: string[] = [];
@@ -269,7 +271,7 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
         // Preserve operator rules (and their order) and the catch-all rules; only add/replace WebFactory hostnames.
         const foreign = cfg.ingress.filter((r) => r.hostname && !managed.has(r.hostname.toLowerCase()));
         const catchAll = cfg.ingress.filter((r) => !r.hostname);
-        const ours: CfIngressRule[] = active.map((r) => ({ hostname: r.hostname, service: `http://localhost:${r.port}` }));
+        const ours: CfIngressRule[] = active.map((r) => ({ hostname: r.hostname, service: serviceFor(r.port) }));
         const ingress: CfIngressRule[] = [...ours, ...foreign, ...(catchAll.length ? catchAll : [{ service: 'http_status:404' }])];
         await client.putTunnelConfig({ ...cfg, ingress });
         fixed = true;
@@ -295,7 +297,7 @@ export function cloudflareService(deps: CloudflareServiceDeps) {
       const cfg = await client.getTunnelConfig();
       const others = cfg.ingress.filter((r) => r.hostname && r.hostname.toLowerCase() !== route.hostname);
       const catchAll = cfg.ingress.filter((r) => !r.hostname);
-      const ingress: CfIngressRule[] = [...others, { hostname: route.hostname, service: `http://localhost:${route.port}` }, ...(catchAll.length ? catchAll : [{ service: 'http_status:404' }])];
+      const ingress: CfIngressRule[] = [...others, { hostname: route.hostname, service: serviceFor(route.port) }, ...(catchAll.length ? catchAll : [{ service: 'http_status:404' }])];
       await client.putTunnelConfig({ ...cfg, ingress });
       // 2) DNS: CNAME hostname → <tunnelId>.cfargotunnel.com (proxied).
       let dnsRecordId = route.dnsRecordId;

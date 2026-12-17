@@ -136,7 +136,7 @@ export function dockerManager(config: PlatformConfig) {
         '--tmpfs', '/app/.next/cache:rw,noexec,nosuid,size=64m',
         '--tmpfs', '/app/storage:rw,noexec,nosuid,size=64m',
         '--restart', 'unless-stopped',
-        '-p', `127.0.0.1:${opts.hostPort}:${opts.containerPort}`,
+        '-p', `${config.siteBindAddress}:${opts.hostPort}:${opts.containerPort}`,
         '--health-cmd', `node -e "fetch('http://127.0.0.1:${opts.containerPort}/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"`,
         '--health-interval', '15s', '--health-timeout', '5s', '--health-start-period', '25s', '--health-retries', '4',
       ];

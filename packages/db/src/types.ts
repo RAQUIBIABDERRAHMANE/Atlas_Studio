@@ -53,6 +53,10 @@ export interface PlatformConfig {
   siteAccessHost: string;
   /** `host` = reach site containers via SITE_ACCESS_HOST:<published port>; `container` = reach them by container name:3000 on the shared docker network (control plane running in Docker). */
   siteAccessMode: 'host' | 'container';
+  /** Interface address site containers publish their port on (127.0.0.1 = loopback only; e.g. the LAN IP when a tunnel connector runs on another host). */
+  siteBindAddress: string;
+  /** Host used in Cloudflare ingress targets (http://<host>:<port>). `localhost` when cloudflared runs on the same host as the sites. */
+  publicServiceHost: string;
   siteDbAdminUrl: string | null;
   platformOwnerEmail: string;
   platformOwnerPassword: string;
