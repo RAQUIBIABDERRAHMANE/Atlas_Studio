@@ -1,0 +1,23 @@
+{
+  "$comment": "OpenBot / Atlas MCP connection example for OpenBot WebFactory. Copy into OpenBot's MCP server configuration.",
+  "mcpServers": {
+    "openbot-webfactory": {
+      "type": "stdio",
+      "command": "npm",
+      "args": ["run", "mcp", "--silent", "--prefix", "/opt/openbot-webfactory"],
+      "env": {
+        "MCP_TOKEN": "wf_replace_with_api_token_from_dashboard",
+        "DATABASE_URL": "postgres://webfactory:CHANGE_ME@localhost:5432/webfactory",
+        "PROVISION_DATABASE_URL": "postgres://webfactory:CHANGE_ME@localhost:5432/webfactory",
+        "WORKSPACES_DIR": "/var/lib/openbot-webfactory/workspaces",
+        "DOCKER_ENABLED": "true",
+        "DOCKER_NETWORK": "webfactory",
+        "DOCKER_DB_HOST": "postgres",
+        "PREVIEW_MODE": "docker",
+        "PORT_RANGE_START": "3000",
+        "PORT_RANGE_END": "4000"
+      }
+    }
+  },
+  "$comment_http": "Alternatively run `npm run mcp:http` (listens on MCP_HTTP_HOST:MCP_HTTP_PORT, default 127.0.0.1:4110, endpoint /mcp) and configure OpenBot with url + header Authorization: Bearer <wf_… token>."
+}

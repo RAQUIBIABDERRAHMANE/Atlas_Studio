@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: webfactory-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: webfactory
+      POSTGRES_PASSWORD: webfactory
+      POSTGRES_DB: webfactory
+    ports:
+      - "5432:5432"
+    volumes:
+      - webfactory_pgdata:/var/lib/postgresql/data
+    networks:
+      webfactory:
+        aliases:
+          - postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webfactory -d webfactory"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+networks:
+  webfactory:
+    name: webfactory
+
+volumes:
+  webfactory_pgdata:

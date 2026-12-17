@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": false,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": [
+    "packages/shared/src/**/*.ts",
+    "packages/db/src/**/*.ts",
+    "packages/auth/src/**/*.ts",
+    "packages/registry-schemas/src/**/*.ts",
+    "packages/registry-components/src/**/*.ts",
+    "packages/registry-modules/src/**/*.ts",
+    "packages/blueprint/src/**/*.ts",
+    "packages/generator/src/**/*.ts",
+    "packages/core/src/**/*.ts",
+    "apps/api/src/**/*.ts",
+    "apps/mcp-server/src/**/*.ts"
+  ]
+}

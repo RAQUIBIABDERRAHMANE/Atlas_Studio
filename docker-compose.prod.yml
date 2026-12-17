@@ -1,0 +1,140 @@
+# Production compose for the OpenBot WebFactory control plane (Linux host).
+# The generated websites are NOT run by this compose — they are started by the platform's
+# Docker deployment manager as individual hardened containers on the `webfactory` network.
+#
+# Usage:
+#   cp .env.example .env   # fill in secrets (SESSION_SECRET, DB passwords, CF_*, PLATFORM_OWNER_*)
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Notes:
+# - The API container mounts the Docker socket: it is the control plane and manages site containers.
+#   Generated website containers NEVER receive the socket or any platform secret.
+# - The tunnel (cloudflared, remotely managed) is expected to already exist on the host.
+# - Put a TLS-terminating reverse proxy (or the tunnel itself) in front of web/api.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: webfactory-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: webfactory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-webfactory}
+      POSTGRES_DB: webfactory
+    volumes:
+      - webfactory_pgdata:/var/lib/postgresql/data
+    networks:
+      webfactory:
+        aliases: [postgres]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webfactory -d webfactory"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    image: node:22-bookworm-slim
+    container_name: webfactory-api
+    restart: unless-stopped
+    working_dir: /app
+    command: ["sh", "-c", "npm install --no-audit --no-fund --loglevel=error && npm run db:migrate && npm run db:seed && npm run api"]
+    environment:
+      NODE_ENV: production
+      API_HOST: 0.0.0.0
+      API_PORT: 4100
+      PLATFORM_URL: ${PLATFORM_URL:-http://localhost:4000}
+      DATABASE_URL: postgres://webfactory:${POSTGRES_PASSWORD:-webfactory}@postgres:5432/webfactory
+      PROVISION_DATABASE_URL: postgres://webfactory:${POSTGRES_PASSWORD:-webfactory}@postgres:5432/webfactory
+      SITE_DB_HOST: ${SITE_DB_HOST:-127.0.0.1}
+      SITE_DB_PORT: "5432"
+      WORKSPACES_DIR: /var/lib/openbot-webfactory/workspaces
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
+      PLATFORM_OWNER_EMAIL: ${PLATFORM_OWNER_EMAIL:-owner@webfactory.local}
+      PLATFORM_OWNER_PASSWORD: ${PLATFORM_OWNER_PASSWORD:?set PLATFORM_OWNER_PASSWORD in .env}
+      PORT_RANGE_START: ${PORT_RANGE_START:-3000}
+      PORT_RANGE_END: ${PORT_RANGE_END:-4000}
+      PORT_RESERVED: ${PORT_RESERVED:-}
+      DOCKER_ENABLED: "true"
+      DOCKER_NETWORK: webfactory
+      DOCKER_DB_HOST: postgres
+      PREVIEW_MODE: docker
+      CLOUDFLARE_ENABLED: ${CLOUDFLARE_ENABLED:-false}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      CF_TUNNEL_ID: ${CF_TUNNEL_ID:-}
+      CF_ZONE_ID: ${CF_ZONE_ID:-}
+      CF_BASE_DOMAINS: ${CF_BASE_DOMAINS:-}
+      CF_REQUIRE_APPROVAL: ${CF_REQUIRE_APPROVAL:-true}
+    volumes:
+      - .:/app
+      - webfactory_workspaces:/var/lib/openbot-webfactory/workspaces
+      - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:4100:4100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [webfactory]
+
+  web:
+    image: node:22-bookworm-slim
+    container_name: webfactory-web
+    restart: unless-stopped
+    working_dir: /app
+    command: ["sh", "-c", "npm install --no-audit --no-fund --loglevel=error && npm run build --workspace apps/web && npm run start --workspace apps/web"]
+    environment:
+      NODE_ENV: production
+      WF_API_ORIGIN: http://api:4100
+      PORT: "4000"
+    volumes:
+      - .:/app
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on: [api]
+    networks: [webfactory]
+
+  mcp-http:
+    image: node:22-bookworm-slim
+    container_name: webfactory-mcp-http
+    restart: unless-stopped
+    working_dir: /app
+    command: ["sh", "-c", "npm install --no-audit --no-fund --loglevel=error && npm run mcp:http"]
+    environment:
+      NODE_ENV: production
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_PORT: "4110"
+      DATABASE_URL: postgres://webfactory:${POSTGRES_PASSWORD:-webfactory}@postgres:5432/webfactory
+      PROVISION_DATABASE_URL: postgres://webfactory:${POSTGRES_PASSWORD:-webfactory}@postgres:5432/webfactory
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
+      WORKSPACES_DIR: /var/lib/openbot-webfactory/workspaces
+      DOCKER_ENABLED: "true"
+      DOCKER_NETWORK: webfactory
+      DOCKER_DB_HOST: postgres
+      PREVIEW_MODE: docker
+      PORT_RANGE_START: ${PORT_RANGE_START:-3000}
+      PORT_RANGE_END: ${PORT_RANGE_END:-4000}
+      CLOUDFLARE_ENABLED: ${CLOUDFLARE_ENABLED:-false}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      CF_TUNNEL_ID: ${CF_TUNNEL_ID:-}
+      CF_ZONE_ID: ${CF_ZONE_ID:-}
+      CF_BASE_DOMAINS: ${CF_BASE_DOMAINS:-}
+      CF_REQUIRE_APPROVAL: ${CF_REQUIRE_APPROVAL:-true}
+    volumes:
+      - .:/app
+      - webfactory_workspaces:/var/lib/openbot-webfactory/workspaces
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:4110:4110"
+    depends_on: [api]
+    networks: [webfactory]
+
+networks:
+  webfactory:
+    name: webfactory
+
+volumes:
+  webfactory_pgdata:
+  webfactory_workspaces:

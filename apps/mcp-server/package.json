@@ -1,0 +1,21 @@
+{
+  "name": "@webfactory/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/server.ts",
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@webfactory/core": "*",
+    "@webfactory/shared": "*",
+    "@webfactory/db": "*",
+    "@webfactory/blueprint": "*",
+    "@webfactory/registry-components": "*",
+    "@webfactory/registry-modules": "*",
+    "@webfactory/registry-schemas": "*",
+    "zod": "^4.6.7"
+  }
+}

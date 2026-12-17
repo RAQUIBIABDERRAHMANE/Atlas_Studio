@@ -1,0 +1,22 @@
+{
+  "name": "@webfactory/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/app.ts",
+  "exports": {
+    ".": "./src/app.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@webfactory/auth": "*",
+    "@webfactory/blueprint": "*",
+    "@webfactory/core": "*",
+    "@webfactory/db": "*",
+    "@webfactory/registry-components": "*",
+    "@webfactory/registry-modules": "*",
+    "@webfactory/registry-schemas": "*",
+    "@webfactory/shared": "*",
+    "fastify": "^5.12.10"
+  }
+}
